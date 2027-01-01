@@ -159,7 +159,7 @@ class BaseTask(nn.Module):
         """
         all_losses_meter = {'total_loss': AvgrageMeter()}
         for output in outputs:
-            if len(output) == 0 or output is None:
+            if not output:
                 continue
             if isinstance(output, dict):
                 assert 'losses' in output, 'Key "losses" should exist in validation output.'
@@ -178,6 +178,8 @@ class BaseTask(nn.Module):
                     all_losses_meter[k] = AvgrageMeter()
                 all_losses_meter[k].update(v, n)
             all_losses_meter['total_loss'].update(total_loss, n)
+        if all_losses_meter['total_loss'].cnt == 0:
+            return {}
         loss_output = {k: round(v.avg, 4) for k, v in all_losses_meter.items()}
         print(f"| Validation results@{self.global_step}: {loss_output}")
         return {

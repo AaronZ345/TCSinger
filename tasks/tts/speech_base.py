@@ -88,12 +88,12 @@ class SpeechBaseTask(BaseTask):
     def test_dataloader(self):
         test_dataset = self.dataset_cls(prefix=hparams['test_set_name'], shuffle=False)
         self.test_dl = self.build_dataloader(
-            test_dataset, False, self.max_valid_tokens, self.max_valid_sentences, batch_by_size=False)
+            test_dataset, False, self.max_valid_tokens, 1, batch_by_size=False)
         return self.test_dl
 
     def build_dataloader(self, dataset, shuffle, max_tokens=None, max_sentences=None,
                          required_batch_size_multiple=-1, endless=False, batch_by_size=True):
-        devices_cnt = torch.cuda.device_count()
+        devices_cnt = torch.cuda.device_count() if shuffle else 1
         if devices_cnt == 0:
             devices_cnt = 1
         if required_batch_size_multiple == -1:
@@ -127,7 +127,7 @@ class SpeechBaseTask(BaseTask):
             if endless:
                 batches = [b for _ in range(1000) for b in batches]
         num_workers = dataset.num_workers
-        if self.trainer.use_ddp:
+        if self.trainer.use_ddp and shuffle:
             num_replicas = dist.get_world_size()
             rank = dist.get_rank()
             batches = [x[rank::num_replicas] for x in batches if len(x) % num_replicas == 0]

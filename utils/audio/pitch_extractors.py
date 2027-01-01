@@ -35,6 +35,7 @@ def parselmouth_pitch(wav_data, hop_size, audio_sample_rate, f0_min, f0_max,
     f0_pm = parselmouth.Sound(wav_data, audio_sample_rate).to_pitch_ac(
         time_step=time_step / 1000, voicing_threshold=voicing_threshold,
         pitch_floor=f0_min, pitch_ceiling=f0_max).selected_array['frequency']
+    f0_pm = f0_pm[:n_mel_frames]
     pad_size = (n_mel_frames - len(f0_pm) + 1) // 2
     f0 = np.pad(f0_pm, [[pad_size, n_mel_frames - len(f0_pm) - pad_size]], mode='constant')
     return f0

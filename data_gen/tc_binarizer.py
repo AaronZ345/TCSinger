@@ -243,16 +243,23 @@ class SingingBinarizer(BaseBinarizer):
         super().__init__()
 
     def split_train_test_set(self, item_names):
-        def matches_prefix(item_name, prefixes):
-            return any(
-                prefix and (item_name == prefix or item_name.startswith(
-                    prefix if prefix.endswith('#') else prefix + '#'
-                ))
-                for prefix in prefixes
-            )
+        def select(key):
+            prefixes = hparams[key]
+            if not isinstance(prefixes, (list, tuple)):
+                raise ValueError(f"{key} must be a list of item prefixes")
+            selected = set()
+            for prefix in prefixes:
+                if not isinstance(prefix, str) or not prefix.strip():
+                    raise ValueError(f"Invalid prefix in {key}: {prefix!r}")
+                matches = {name for name in item_names if name == prefix or name.startswith(
+                    prefix if prefix.endswith('#') else prefix + '#')}
+                if not matches:
+                    raise ValueError(f"No items match {prefix!r} in {key}")
+                selected.update(matches)
+            return [name for name in item_names if name in selected]
 
-        test_item_names = [x for x in item_names if matches_prefix(x, hparams['test_prefixes'])]
-        valid_item_names = [x for x in item_names if matches_prefix(x, hparams['valid_prefixes'])]
+        test_item_names = select('test_prefixes')
+        valid_item_names = select('valid_prefixes')
         test_items = set(test_item_names)
         valid_items = set(valid_item_names)
         if test_items & valid_items:
@@ -350,7 +357,20 @@ class SingingBinarizer(BaseBinarizer):
 # technique f0 midi spk mel style
 class TCBinarizer(SingingBinarizer):
     ph_encoder = build_token_encoder(os.path.join(hparams["processed_data_dir"], "phone_set.json"))
-    spker_map = json.load(open(os.path.join(hparams["processed_data_dir"], "spker_set.json")))
+    @staticmethod
+    def load_spker_map(data_dir):
+        with open(os.path.join(data_dir, "metadata.json")) as f:
+            singers = sorted({item["singer"] for item in json.load(f)})
+        path = os.path.join(data_dir, "spker_set.json")
+        if os.path.isfile(path):
+            with open(path) as f:
+                mapping = json.load(f)
+            if set(singers) - mapping.keys():
+                raise ValueError("spker_set.json does not cover all singers")
+            return mapping
+        return {singer: i for i, singer in enumerate(singers)}
+
+    spker_map = load_spker_map.__func__(hparams["processed_data_dir"])
     @classmethod
     def process_item(cls, item, binarization_args):
         item_name = item['item_name']
@@ -378,7 +398,8 @@ class TCBinarizer(SingingBinarizer):
             f0 = parselmouth.Sound(wav, hparams['audio_sample_rate']).to_pitch_ac(
                 time_step=time_step / 1000, voicing_threshold=0.6,
                 pitch_floor=f0_min, pitch_ceiling=f0_max).selected_array['frequency']
-            lpad = pad_size * 2
+            lpad = min(pad_size * 2, len(mel))
+            f0 = f0[:len(mel) - lpad]
             rpad = len(mel) - len(f0) - lpad
             f0 = np.pad(f0, [[lpad, rpad]], mode='constant')
             delta_l = len(mel) - len(f0)

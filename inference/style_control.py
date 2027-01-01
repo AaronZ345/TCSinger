@@ -35,7 +35,7 @@ class StyleControl(BaseTTSInfer):
         model.eval()
         load_ckpt(model, hparams['exp_name'], strict=False)
         load_ckpt(self.model_decoder, hparams['decoder_ckpt_dir'], strict=False)
-        self.model_decoder.to(self.device)
+        self.model_decoder.to(self.device).eval()
 
         binary_data_dir = hparams['binary_data_dir']
         self.ph_encoder = build_token_encoder(f'{binary_data_dir}/phone_set.json')
@@ -131,7 +131,11 @@ class StyleControl(BaseTTSInfer):
         txt_lengths = torch.LongTensor([txt_tokens.shape[1]]).to(self.device)
         note = torch.LongTensor(item['note'])[None, :].to(self.device)
         note_dur = torch.FloatTensor(item['note_dur'])[None, :].to(self.device)
-        note_type = torch.LongTensor(item['note_type'][:hparams['max_input_tokens']]).to(self.device)
+        note_type = torch.LongTensor(item['note_type'])[None, :].to(self.device)
+        if not (txt_tokens.shape[1] == note.shape[1] == note_dur.shape[1] == note_type.shape[1]):
+            raise ValueError('Text and note inputs have different lengths')
+        if txt_tokens.shape[1] > hparams['max_input_tokens']:
+            raise ValueError('Input exceeds max_input_tokens')
 
         mix_tech = torch.LongTensor(item['mix_tech'])[None, :].to(self.device)
         falsetto_tech = torch.LongTensor(item['falsetto_tech'])[None, :].to(self.device)
@@ -212,22 +216,24 @@ class StyleControl(BaseTTSInfer):
         # use info in metadata.json
         if 'ref_name' in inp:
             items_list = json.load(open(f"{hparams['processed_data_dir']}/metadata.json"))
-            for item in items_list:
-                if inp['ref_name'] in item['item_name']:
-                    inp['ref_audio']=item['wav_fn']
-                    break
-            for item in items_list:        
-                if inp['gen_name'] in item['item_name']:
-                    inp['text_gen']=item['ph']
-                    inp['note_gen']=item['ep_pitches']
-                    inp['note_dur_gen'] =item['ep_notedurs']
-                    inp['note_type_gen']=item['ep_types']    
-                    # inp['tech']=item['tech']
-                    # inp['singing_method']=item['singing_method']
-                    # inp['emotion']=item['emotion']
-                    # inp['pace']=item['pace']
-                    # inp['range_']=item['range']
-                    break         
+            matches = [item for item in items_list if item['item_name'] == inp['ref_name']]
+            if len(matches) != 1:
+                raise ValueError(f"Expected one metadata item: {inp['ref_name']}")
+            item = matches[0]
+            inp['ref_audio']=item['wav_fn']
+            matches = [item for item in items_list if item['item_name'] == inp['gen_name']]
+            if len(matches) != 1:
+                raise ValueError(f"Expected one metadata item: {inp['gen_name']}")
+            item = matches[0]
+            inp['text_gen']=item['ph']
+            inp['note_gen']=item['ep_pitches']
+            inp['note_dur_gen'] =item['ep_notedurs']
+            inp['note_type_gen']=item['ep_types']
+            # inp['tech']=item['tech']
+            # inp['singing_method']=item['singing_method']
+            # inp['emotion']=item['emotion']
+            # inp['pace']=item['pace']
+            # inp['range_']=item['range']
 
         infer_ins = cls(hp)
         out = infer_ins.infer_once(inp)
