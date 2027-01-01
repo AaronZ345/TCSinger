@@ -2,7 +2,6 @@ from resemblyzer import VoiceEncoder
 from utils.audio import librosa_wav2spec
 import shutil
 import random, os, json
-from copy import deepcopy
 import logging
 from data_gen.tts.base_binarizer import BaseBinarizer, BinarizationError
 from utils.commons.hparams import hparams
@@ -244,10 +243,22 @@ class SingingBinarizer(BaseBinarizer):
         super().__init__()
 
     def split_train_test_set(self, item_names):
-        item_names = deepcopy(item_names)
-        test_item_names = [x for x in item_names if any([ts in x for ts in hparams['test_prefixes']])]
-        valid_item_names = [x for x in item_names if any([ts in x for ts in hparams['valid_prefixes']])]
-        train_item_names = [x for x in item_names if x not in set(test_item_names)]
+        def matches_prefix(item_name, prefixes):
+            return any(
+                prefix and (item_name == prefix or item_name.startswith(
+                    prefix if prefix.endswith('#') else prefix + '#'
+                ))
+                for prefix in prefixes
+            )
+
+        test_item_names = [x for x in item_names if matches_prefix(x, hparams['test_prefixes'])]
+        valid_item_names = [x for x in item_names if matches_prefix(x, hparams['valid_prefixes'])]
+        test_items = set(test_item_names)
+        valid_items = set(valid_item_names)
+        if test_items & valid_items:
+            raise ValueError("valid_prefixes and test_prefixes select overlapping items")
+        held_out_items = test_items | valid_items
+        train_item_names = [x for x in item_names if x not in held_out_items]
         logging.info("train {}".format(len(train_item_names)))
         logging.info("valid {}".format(len(valid_item_names)))
         logging.info("test {}".format(len(test_item_names)))
