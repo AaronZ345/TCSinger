@@ -18,10 +18,12 @@ class TCDataset(FastSpeechDataset):
     # random choose spk prompt
     def get_spk_prompt(self):
         self.spkid2idx = {}
-        temp_indexed_ds = IndexedDataset(f'{self.data_dir}/{self.prefix}')
+        temp_indexed_ds = self.indexed_ds
+        if temp_indexed_ds is None:
+            temp_indexed_ds = IndexedDataset(f'{self.data_dir}/{self.prefix}')
 
-        for idx in tqdm(range(len(self)), total=len(self)):
-            item = temp_indexed_ds[self.avail_idxs[idx]]
+        for idx in tqdm(self.prompt_pool):
+            item = temp_indexed_ds[idx]
             spk_id = int(item['spk_id'])
             
             if spk_id not in self.spkid2idx:
@@ -48,9 +50,15 @@ class TCDataset(FastSpeechDataset):
             sample['range'] = item['range']
 
         spk_id = int(item['spk_id'])
-        prompt_index = random.choice(self.spkid2idx[spk_id])
-        prompt_item = self._get_item(prompt_index)
-        assert len(prompt_item['mel']) == self.sizes[prompt_index], (len(prompt_item['mel']), self.sizes[prompt_index])
+        candidates = self.spkid2idx[spk_id]
+        if len(candidates) == 1 and self.is_test:
+            raise ValueError(f"No other utterance for speaker {spk_id}")
+        prompt_index = random.choice(candidates)
+        target_index = self.avail_idxs[index]
+        if prompt_index == target_index and len(candidates) > 1:
+            prompt_index = random.choice([i for i in candidates if i != target_index])
+        prompt_item = self.indexed_ds[prompt_index]
+        assert len(prompt_item['mel']) == self.full_sizes[prompt_index]
         max_frames = hparams['max_prompt_frames']
         spec = torch.Tensor(prompt_item['mel'])[:max_frames]
         max_frames = spec.shape[0] // hparams['frames_multiple'] * hparams['frames_multiple']
@@ -78,25 +86,28 @@ class TCDataset(FastSpeechDataset):
 class SDLMDataset(BaseSpeechDataset):
     def __init__(self, prefix, shuffle=False, items=None, data_dir=None):
         super().__init__(prefix, shuffle, items, data_dir)
-        opened = self.indexed_ds is None
-        ids = [self._get_item(i)['spk_id'] for i in range(len(self.avail_idxs))]
-        targets, prompts, prompt_sizes = [], [], []
-        for i in range(1, len(ids) - 1):
-            if ids[i - 1] == ids[i]:
-                prompt = i - 1
-            elif ids[i + 1] == ids[i]:
-                prompt = i + 1
-            else:
+        source = self.indexed_ds
+        if source is None:
+            source = IndexedDataset(f'{self.data_dir}/{self.prefix}')
+        groups = {}
+        for i in self.prompt_pool:
+            item = source[i]
+            key = item.get('item_name', i)
+            groups.setdefault(item['spk_id'], {}).setdefault(key, []).append(i)
+        pairs = {}
+        for utterances in groups.values():
+            if len(utterances) < 2:
                 continue
-            targets.append(i)
-            prompts.append(self.avail_idxs[prompt])
-            prompt_sizes.append(self.sizes[prompt])
-        self.prompt_indices = prompts
-        self.prompt_sizes = prompt_sizes
-        self.avail_idxs = [self.avail_idxs[i] for i in targets]
-        self.sizes = [self.sizes[i] for i in targets]
-        if opened:
-            self.indexed_ds = None
+            ordered = [utterances[k] for k in sorted(utterances, key=str)]
+            for i, indices in enumerate(ordered):
+                for target in indices:
+                    pairs[target] = ordered[i - 1][0]
+        if self.is_test and any(i not in pairs for i in self.avail_idxs):
+            raise ValueError("Each test singer needs at least two distinct utterances")
+        self.avail_idxs = [i for i in self.avail_idxs if i in pairs]
+        self.prompt_indices = [pairs[i] for i in self.avail_idxs]
+        self.prompt_sizes = [self.full_sizes[i] for i in self.prompt_indices]
+        self.sizes = [self.full_sizes[i] for i in self.avail_idxs]
 
     def __getitem__(self, index):
         hparams = self.hparams
@@ -212,7 +223,7 @@ class SDLMDataset(BaseSpeechDataset):
         sample["f0"], sample["uv"] = f0, uv
         sample["f0_prompt"], sample["uv_prompt"] = f0_prompt, uv_prompt
         if hparams['use_spk_embed']:
-            sample["spk_embed"] = torch.Tensor(item['spk_embed'])
+            sample["spk_embed"] = torch.Tensor(item_prompt['spk_embed'])
         if hparams['use_spk_id']:
             sample["spk_id"] = int(item['spk_id'])
 
