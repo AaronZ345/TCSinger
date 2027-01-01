@@ -153,6 +153,8 @@ class Trainer:
         checkpoint, _ = get_last_checkpoint(self.work_dir, self.resume_from_checkpoint)
         if checkpoint is not None:
             self.restore_weights(checkpoint)
+        elif self.testing:
+            raise FileNotFoundError(f"No checkpoint found in {self.work_dir}")
         elif self.on_gpu:
             task.cuda(self.root_gpu)
         if not self.testing:
@@ -201,6 +203,9 @@ class Trainer:
             self.save_checkpoint(epoch=self.current_epoch, logs=eval_results)
 
     def evaluate(self, task, test=False, tqdm_desc='Valid', max_batches=None):
+        if self.use_ddp and self.proc_rank != 0:
+            dist.barrier()
+            return None
         if max_batches == -1:
             max_batches = None
         # enable eval mode
@@ -212,6 +217,10 @@ class Trainer:
         if test:
             ret = task_ref.test_start()
             if ret == 'EXIT':
+                task.train()
+                torch.set_grad_enabled(True)
+                if self.use_ddp:
+                    dist.barrier()
                 return
         else:
             task_ref.validation_start()
@@ -231,13 +240,10 @@ class Trainer:
             if self.on_gpu:
                 batch = move_to_cuda(batch, self.root_gpu)
             args = [batch, batch_idx]
-            if self.use_ddp:
-                output = task(*args)
+            if test:
+                output = task_ref.test_step(*args)
             else:
-                if test:
-                    output = task_ref.test_step(*args)
-                else:
-                    output = task_ref.validation_step(*args)
+                output = task_ref.validation_step(*args)
             # track outputs for collation
             outputs.append(output)
         # give model a chance to do something with the outputs (and method defined)
@@ -248,6 +254,8 @@ class Trainer:
         # enable train mode again
         task.train()
         torch.set_grad_enabled(True)
+        if self.use_ddp:
+            dist.barrier()
         return eval_results
 
     ####################
@@ -263,6 +271,8 @@ class Trainer:
         if self.on_gpu:
             torch.cuda.empty_cache()
         dataloader = task_ref.train_dataloader()
+        if len(dataloader) == 0:
+            raise ValueError("Training dataset has no batches")
         epoch = self.current_epoch
         # run all epochs
         while True:

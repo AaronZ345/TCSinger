@@ -58,7 +58,14 @@ class SADTask(TCSingerTask):
         self.pretrain = TCSinger(dict_size, hparams)
         load_ckpt(self.pretrain, hparams['fs2_ckpt_dir'], 'model', strict=True) 
         for k, v in self.pretrain.named_parameters():
-            v.requires_grad = False    
+            v.requires_grad = False
+        self.pretrain.eval()
+
+    def train(self, mode=True):
+        super().train(mode)
+        if hasattr(self, "pretrain"):
+            self.pretrain.eval()
+        return self
 
     def run_model(self, sample, infer=False):
         txt_tokens = sample["txt_tokens"]
@@ -73,6 +80,7 @@ class SADTask(TCSingerTask):
         target = sample["mels"]
         mel_prompt = sample["mel_prompt"]
 
+        self.pretrain.eval()
         output = self.pretrain(txt_tokens, mel2ph=mel2ph, spk_embed=spk_embed, spk_id=None,target=target,ph_lengths=ph_lengths, f0=f0, uv=uv, infer=infer, note=notes, note_dur=note_durs, note_type=note_types, mel_prompt=mel_prompt)
 
         self.model(target, infer, output, spk_embed)

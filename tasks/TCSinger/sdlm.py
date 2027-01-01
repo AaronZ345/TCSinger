@@ -49,9 +49,19 @@ class SDLMTask(AuxDecoderMIDITask):
             if 'sd_lm' not in name:
                 param.requires_grad = False
 
+        self.train(self.training)
         self.gen_params = [p for p in self.model.parameters() if p.requires_grad]
         print_arch(self.model)
         return self.model
+
+    def train(self, mode=True):
+        super().train(mode)
+        if hasattr(self, "model") and self.model is not None:
+            self.model.eval()
+            self.model.sd_lm.train(mode)
+        if hasattr(self, "model_decoder"):
+            self.model_decoder.eval()
+        return self
 
     def run_model(self, sample, infer=False, *args, **kwargs):
         txt_tokens = sample['txt_tokens']  # [B, T_t]
@@ -156,7 +166,7 @@ class SDLMTask(AuxDecoderMIDITask):
         sample["mel2ph"] = mel2ph
         f0 = denorm_f0(sample['f0'], sample['uv'])[0].cpu().numpy()
         f0_pred = outputs.get('f0_denorm_pred')[0].cpu().numpy()
-        self.result_f0s.append({"gt": f0, "pred": f0_pred})
+        self.result_f0s.append({"gt": f0[sample['mel2ph_prompt'].shape[1]:], "pred": f0_pred})
         item_name = sample['item_name'][0]
         tokens = sample['txt_tokens'][0].cpu().numpy()
         mel_gt = sample['mels'][0].cpu().numpy()

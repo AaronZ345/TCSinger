@@ -76,6 +76,28 @@ class TCDataset(FastSpeechDataset):
 
 # target with prompt
 class SDLMDataset(BaseSpeechDataset):
+    def __init__(self, prefix, shuffle=False, items=None, data_dir=None):
+        super().__init__(prefix, shuffle, items, data_dir)
+        opened = self.indexed_ds is None
+        ids = [self._get_item(i)['spk_id'] for i in range(len(self.avail_idxs))]
+        targets, prompts, prompt_sizes = [], [], []
+        for i in range(1, len(ids) - 1):
+            if ids[i - 1] == ids[i]:
+                prompt = i - 1
+            elif ids[i + 1] == ids[i]:
+                prompt = i + 1
+            else:
+                continue
+            targets.append(i)
+            prompts.append(self.avail_idxs[prompt])
+            prompt_sizes.append(self.sizes[prompt])
+        self.prompt_indices = prompts
+        self.prompt_sizes = prompt_sizes
+        self.avail_idxs = [self.avail_idxs[i] for i in targets]
+        self.sizes = [self.sizes[i] for i in targets]
+        if opened:
+            self.indexed_ds = None
+
     def __getitem__(self, index):
         hparams = self.hparams
         item = self._get_item(index)
@@ -91,137 +113,122 @@ class SDLMDataset(BaseSpeechDataset):
         mel2ph = torch.LongTensor(item['mel2ph'])[:T]
 
         sample = {}
-        if index == 0 or index + 1 == len(self.avail_idxs):
-            sample['avail_flag'] = False
+        sample['avail_flag'] = True
+        item_prompt = self.indexed_ds[self.prompt_indices[index]]
+        mel_prompt = item_prompt['mel']
+        assert len(mel_prompt) == self.prompt_sizes[index], (len(mel_prompt), self.prompt_sizes[index])
+        max_frames = hparams['max_frames']
+        mel_prompt = torch.Tensor(mel_prompt)[:max_frames]
+        max_frames = mel_prompt.shape[0] // hparams['frames_multiple'] * hparams['frames_multiple']
+        mel_prompt = mel_prompt[:max_frames]
+        mel2ph_prompt = torch.LongTensor(item_prompt['mel2ph'])[:mel_prompt.shape[0]]
+        txt_token_prompt = torch.LongTensor(item_prompt['ph_token'][:hparams['max_input_tokens']])
+
+        note_prompt = torch.LongTensor(item_prompt['ep_pitches'][:hparams['max_input_tokens']])
+        note_dur_prompt = torch.FloatTensor(item_prompt['ep_notedurs'][:hparams['max_input_tokens']])
+        note_type_prompt = torch.LongTensor(item_prompt['ep_types'][:hparams['max_input_tokens']])
+        sample["note_prompt"], sample["note_dur_prompt"], sample["note_type_prompt"] = note_prompt, note_dur_prompt, note_type_prompt
+
+        note = torch.LongTensor(item['ep_pitches'][:hparams['max_input_tokens']])
+        note_dur = torch.FloatTensor(item['ep_notedurs'][:hparams['max_input_tokens']])
+        note_type = torch.LongTensor(item['ep_types'][:hparams['max_input_tokens']])
+        sample["note"], sample["note_dur"], sample["note_type"] = note, note_dur, note_type
+
+        random_number = random.random()
+
+        # Extract emotion, singing_method, pace, range if emotion exists
+        if 'emotion' in item and random_number > 0.1:
+            sample['emotion'] = item['emotion']
+            sample['singing_method'] = item['singing_method']
+            sample['pace'] = item['pace']
+            sample['range'] = item['range']
+
+            # Process tech features for current item
+            mix = torch.LongTensor(item['mix_tech'][:hparams['max_input_tokens']])
+            falsetto = torch.LongTensor(item['falsetto_tech'][:hparams['max_input_tokens']])
+            breathy = torch.LongTensor(item['breathy_tech'][:hparams['max_input_tokens']])
+            pharyngeal = torch.LongTensor(item['pharyngeal_tech'][:hparams['max_input_tokens']])
+            glissando = torch.LongTensor(item['glissando_tech'][:hparams['max_input_tokens']])
+            vibrato = torch.LongTensor(item['vibrato_tech'][:hparams['max_input_tokens']])
+            sample['mix'], sample['falsetto'], sample['breathy'], sample['pharyngeal'], sample['glissando'], sample['vibrato'] = mix, falsetto, breathy, pharyngeal, glissando, vibrato
+
+            # Process tech features for prompt item
+            mix_prompt = torch.LongTensor(item_prompt['mix_tech'][:hparams['max_input_tokens']])
+            falsetto_prompt = torch.LongTensor(item_prompt['falsetto_tech'][:hparams['max_input_tokens']])
+            breathy_prompt = torch.LongTensor(item_prompt['breathy_tech'][:hparams['max_input_tokens']])
+            pharyngeal_prompt = torch.LongTensor(item_prompt['pharyngeal_tech'][:hparams['max_input_tokens']])
+            glissando_prompt = torch.LongTensor(item_prompt['glissando_tech'][:hparams['max_input_tokens']])
+            vibrato_prompt = torch.LongTensor(item_prompt['vibrato_tech'][:hparams['max_input_tokens']])
+            sample['mix_prompt'], sample['falsetto_prompt'], sample['breathy_prompt'], sample['pharyngeal_prompt'], sample['glissando_prompt'], sample['vibrato_prompt'] = mix_prompt, falsetto_prompt, breathy_prompt, pharyngeal_prompt, glissando_prompt, vibrato_prompt
         else:
-            item_prev = self._get_item(index - 1)
-            item_next = self._get_item(index + 1)
+            sample['emotion'] = 'no'
+            sample['singing_method'] = 'no'
+            sample['pace'] = 'no'
+            sample['range'] = 'no'
+            seq_length = len(sample['note'])
+            seq_length_prompt = len(sample['note_prompt'])
 
-            if (item_prev['spk_id'] != item['spk_id']) and (item_next['spk_id'] != item['spk_id']):
-                sample['avail_flag'] = False
-            else:
-                # Load prompt
-                sample['avail_flag'] = True
-                if item_prev['spk_id'] == item['spk_id']:
-                    item_prompt = item_prev
-                    index_prompt = index - 1
+            # Create sequences of length `seq_length` and `seq_length_prompt` filled with 2
+            mix = torch.LongTensor([2] * seq_length)
+            falsetto = torch.LongTensor([2] * seq_length)
+            breathy = torch.LongTensor([2] * seq_length)
+            mix_prompt = torch.LongTensor([2] * seq_length_prompt)
+            falsetto_prompt = torch.LongTensor([2] * seq_length_prompt)
+            breathy_prompt = torch.LongTensor([2] * seq_length_prompt)
+
+            pharyngeal = torch.LongTensor([2] * seq_length)
+            glissando = torch.LongTensor([2] * seq_length)
+            vibrato = torch.LongTensor([2] * seq_length)
+            sample['mix'], sample['falsetto'], sample['breathy'], sample['pharyngeal'], sample['glissando'], sample['vibrato'] = mix, falsetto, breathy, pharyngeal, glissando, vibrato
+
+            pharyngeal_prompt = torch.LongTensor([2] * seq_length_prompt)
+            glissando_prompt = torch.LongTensor([2] * seq_length_prompt)
+            vibrato_prompt = torch.LongTensor([2] * seq_length_prompt)
+            sample['mix_prompt'], sample['falsetto_prompt'], sample['breathy_prompt'], sample['pharyngeal_prompt'], sample['glissando_prompt'], sample['vibrato_prompt'] = mix_prompt, falsetto_prompt, breathy_prompt, pharyngeal_prompt, glissando_prompt, vibrato_prompt
+
+        if hparams['use_pitch_embed']:
+            assert 'f0' in item
+            f0, uv = norm_interp_f0(item["f0"][:T])
+            uv = torch.FloatTensor(uv)
+            f0 = torch.FloatTensor(f0)
+
+            f0_prompt, uv_prompt = norm_interp_f0(item_prompt["f0"][:mel_prompt.shape[0]])
+            uv_prompt = torch.FloatTensor(uv_prompt)
+            f0_prompt = torch.FloatTensor(f0_prompt)
+
+            if hparams['pitch_type'] == 'ph':
+                if "f0_ph" in item:
+                    f0 = torch.FloatTensor(item['f0_ph'])
                 else:
-                    item_prompt = item_next
-                    index_prompt = index + 1
-                mel_prompt = item_prompt['mel']
-                assert len(mel_prompt) == self.sizes[index_prompt], (len(mel_prompt), self.sizes[index_prompt])
-                max_frames = hparams['max_frames']
-                mel_prompt = torch.Tensor(mel_prompt)[:max_frames]
-                max_frames = mel_prompt.shape[0] // hparams['frames_multiple'] * hparams['frames_multiple']
-                mel_prompt = mel_prompt[:max_frames]
-                mel2ph_prompt = torch.LongTensor(item_prompt['mel2ph'])[:mel_prompt.shape[0]]
-                txt_token_prompt = torch.LongTensor(item_prompt['ph_token'][:hparams['max_input_tokens']])
+                    f0 = denorm_f0(f0, None)
+                f0_phlevel_sum = torch.zeros_like(ph_token).float().scatter_add(0, mel2ph - 1, f0)
+                f0_phlevel_num = torch.zeros_like(ph_token).float().scatter_add(
+                    0, mel2ph - 1, torch.ones_like(f0)).clamp_min(1)
+                f0_ph = f0_phlevel_sum / f0_phlevel_num
+                f0, uv = norm_interp_f0(f0_ph)
+        else:
+            f0, uv = None, None
+            f0_prompt, uv_prompt = None, None
+        sample["f0"], sample["uv"] = f0, uv
+        sample["f0_prompt"], sample["uv_prompt"] = f0_prompt, uv_prompt
+        if hparams['use_spk_embed']:
+            sample["spk_embed"] = torch.Tensor(item['spk_embed'])
+        if hparams['use_spk_id']:
+            sample["spk_id"] = int(item['spk_id'])
 
-                note_prompt = torch.LongTensor(item_prompt['ep_pitches'][:hparams['max_input_tokens']])
-                note_dur_prompt = torch.FloatTensor(item_prompt['ep_notedurs'][:hparams['max_input_tokens']])
-                note_type_prompt = torch.LongTensor(item_prompt['ep_types'][:hparams['max_input_tokens']])
-                sample["note_prompt"], sample["note_dur_prompt"], sample["note_type_prompt"] = note_prompt, note_dur_prompt, note_type_prompt
-
-                note = torch.LongTensor(item['ep_pitches'][:hparams['max_input_tokens']])
-                note_dur = torch.FloatTensor(item['ep_notedurs'][:hparams['max_input_tokens']])
-                note_type = torch.LongTensor(item['ep_types'][:hparams['max_input_tokens']])
-                sample["note"], sample["note_dur"], sample["note_type"] = note, note_dur, note_type
-
-                random_number = random.random()
-
-                # Extract emotion, singing_method, pace, range if emotion exists
-                if 'emotion' in item and random_number > 0.1:
-                    sample['emotion'] = item['emotion']
-                    sample['singing_method'] = item['singing_method']
-                    sample['pace'] = item['pace']
-                    sample['range'] = item['range']
-
-                    # Process tech features for current item
-                    mix = torch.LongTensor(item['mix_tech'][:hparams['max_input_tokens']])
-                    falsetto = torch.LongTensor(item['falsetto_tech'][:hparams['max_input_tokens']])
-                    breathy = torch.LongTensor(item['breathy_tech'][:hparams['max_input_tokens']])
-                    pharyngeal = torch.LongTensor(item['pharyngeal_tech'][:hparams['max_input_tokens']])
-                    glissando = torch.LongTensor(item['glissando_tech'][:hparams['max_input_tokens']])
-                    vibrato = torch.LongTensor(item['vibrato_tech'][:hparams['max_input_tokens']])
-                    sample['mix'], sample['falsetto'], sample['breathy'], sample['pharyngeal'], sample['glissando'], sample['vibrato'] = mix, falsetto, breathy, pharyngeal, glissando, vibrato
-
-                    # Process tech features for prompt item
-                    mix_prompt = torch.LongTensor(item_prompt['mix_tech'][:hparams['max_input_tokens']])
-                    falsetto_prompt = torch.LongTensor(item_prompt['falsetto_tech'][:hparams['max_input_tokens']])
-                    breathy_prompt = torch.LongTensor(item_prompt['breathy_tech'][:hparams['max_input_tokens']])
-                    pharyngeal_prompt = torch.LongTensor(item_prompt['pharyngeal_tech'][:hparams['max_input_tokens']])
-                    glissando_prompt = torch.LongTensor(item_prompt['glissando_tech'][:hparams['max_input_tokens']])
-                    vibrato_prompt = torch.LongTensor(item_prompt['vibrato_tech'][:hparams['max_input_tokens']])
-                    sample['mix_prompt'], sample['falsetto_prompt'], sample['breathy_prompt'], sample['pharyngeal_prompt'], sample['glissando_prompt'], sample['vibrato_prompt'] = mix_prompt, falsetto_prompt, breathy_prompt, pharyngeal_prompt, glissando_prompt, vibrato_prompt
-                else:
-                    sample['emotion'] = 'no'
-                    sample['singing_method'] = 'no'
-                    sample['pace'] = 'no'
-                    sample['range'] = 'no'
-                    seq_length = len(sample['note'])
-                    seq_length_prompt = len(sample['note_prompt'])
-                
-                    # Create sequences of length `seq_length` and `seq_length_prompt` filled with 2
-                    mix = torch.LongTensor([2] * seq_length)
-                    falsetto = torch.LongTensor([2] * seq_length)
-                    breathy = torch.LongTensor([2] * seq_length)
-                    mix_prompt = torch.LongTensor([2] * seq_length_prompt)
-                    falsetto_prompt = torch.LongTensor([2] * seq_length_prompt)
-                    breathy_prompt = torch.LongTensor([2] * seq_length_prompt)
-
-                    pharyngeal = torch.LongTensor([2] * seq_length)
-                    glissando = torch.LongTensor([2] * seq_length)
-                    vibrato = torch.LongTensor([2] * seq_length)
-                    sample['mix'], sample['falsetto'], sample['breathy'], sample['pharyngeal'], sample['glissando'], sample['vibrato'] = mix, falsetto, breathy, pharyngeal, glissando, vibrato
-
-                    pharyngeal_prompt = torch.LongTensor([2] * seq_length_prompt)
-                    glissando_prompt = torch.LongTensor([2] * seq_length_prompt)
-                    vibrato_prompt = torch.LongTensor([2] * seq_length_prompt)
-                    sample['mix_prompt'], sample['falsetto_prompt'], sample['breathy_prompt'], sample['pharyngeal_prompt'], sample['glissando_prompt'], sample['vibrato_prompt'] = mix_prompt, falsetto_prompt, breathy_prompt, pharyngeal_prompt, glissando_prompt, vibrato_prompt
-
-                if hparams['use_pitch_embed']:
-                    assert 'f0' in item
-                    f0, uv = norm_interp_f0(item["f0"][:T])
-                    uv = torch.FloatTensor(uv)
-                    f0 = torch.FloatTensor(f0)
-
-                    f0_prompt, uv_prompt = norm_interp_f0(item_prompt["f0"][:mel_prompt.shape[0]])
-                    uv_prompt = torch.FloatTensor(uv_prompt)
-                    f0_prompt = torch.FloatTensor(f0_prompt)
-
-                    if hparams['pitch_type'] == 'ph':
-                        if "f0_ph" in item:
-                            f0 = torch.FloatTensor(item['f0_ph'])
-                        else:
-                            f0 = denorm_f0(f0, None)
-                        f0_phlevel_sum = torch.zeros_like(ph_token).float().scatter_add(0, mel2ph - 1, f0)
-                        f0_phlevel_num = torch.zeros_like(ph_token).float().scatter_add(
-                            0, mel2ph - 1, torch.ones_like(f0)).clamp_min(1)
-                        f0_ph = f0_phlevel_sum / f0_phlevel_num
-                        f0, uv = norm_interp_f0(f0_ph)
-                else:
-                    f0, uv = None, None
-                    f0_prompt, uv_prompt = None, None
-                sample["f0"], sample["uv"] = f0, uv
-                sample["f0_prompt"], sample["uv_prompt"] = f0_prompt, uv_prompt
-                if hparams['use_spk_embed']:
-                    sample["spk_embed"] = torch.Tensor(item['spk_embed'])
-                if hparams['use_spk_id']:
-                    sample["spk_id"] = int(item['spk_id'])
-
-                sample.update({
-                    "id": index,
-                    "item_name": item['item_name'],
-                    "text": item['ph'],
-                    'text_prompt': item_prompt['ph'],
-                    "txt_token": ph_token,
-                    "txt_token_prompt": txt_token_prompt,
-                    "mel": mel,
-                    "mel_prompt": mel_prompt,
-                    "mel_nonpadding": mel.abs().sum(-1) > 0,
-                    "mel2ph": mel2ph,
-                    "mel2ph_prompt": mel2ph_prompt,
-                })
+        sample.update({
+            "id": index,
+            "item_name": item['item_name'],
+            "text": item['ph'],
+            'text_prompt': item_prompt['ph'],
+            "txt_token": ph_token,
+            "txt_token_prompt": txt_token_prompt,
+            "mel": mel,
+            "mel_prompt": mel_prompt,
+            "mel_nonpadding": mel.abs().sum(-1) > 0,
+            "mel2ph": mel2ph,
+            "mel2ph_prompt": mel2ph_prompt,
+        })
         return sample
 
     def collater(self, samples):
@@ -266,9 +273,10 @@ class SDLMDataset(BaseSpeechDataset):
                 mel = torch.cat((item['mel_prompt'], item['mel']), dim=0)
                 f0 = torch.cat((item['f0_prompt'], item['f0']), dim=0)
                 uv = torch.cat((item['uv_prompt'], item['uv']), dim=0)
-                mel2ph_shift = item['txt_token_prompt'].shape[0] - item['mel2ph_prompt'].max()
+                mel2ph_shift = item['txt_token_prompt'].shape[0]
+                target_mel2ph = item['mel2ph']
                 mel2ph = torch.cat((item['mel2ph_prompt'],
-                                    (item['mel2ph_prompt'].max() + item['mel2ph'] + mel2ph_shift)), dim=0)
+                                    torch.where(target_mel2ph > 0, target_mel2ph + mel2ph_shift, target_mel2ph)), dim=0)
                 
                 # Process tech features
                 mix = torch.cat((item['mix_prompt'], item['mix']), dim=0)
@@ -346,7 +354,7 @@ class SDLMDataset(BaseSpeechDataset):
 
         batch = {
             'item_name': item_names,
-            'nsamples': len(samples),
+            'nsamples': len(item_names),
             'text': text,
             'text_prompt': text_prompt,
             'txt_tokens': txt_tokens,
