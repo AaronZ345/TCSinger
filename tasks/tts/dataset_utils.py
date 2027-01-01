@@ -20,17 +20,19 @@ class BaseSpeechDataset(BaseDataset):
         self.indexed_ds = None
         if items is not None:
             self.indexed_ds = items
-            self.sizes = [1] * len(items)
+            self.sizes = [len(item['mel']) if 'mel' in item else 1 for item in items]
             self.avail_idxs = list(range(len(self.sizes)))
         else:
             self.sizes = np.load(f'{self.data_dir}/{self.prefix}_lengths.npy')
-            if prefix == 'test' and len(hparams['test_ids']) > 0:
-                self.avail_idxs = hparams['test_ids']
-            else:
-                self.avail_idxs = list(range(len(self.sizes)))
+            self.avail_idxs = list(range(len(self.sizes)))
             if prefix == 'train' and hparams['min_frames'] > 0:
                 self.avail_idxs = [x for x in self.avail_idxs if self.sizes[x] >= hparams['min_frames']]
-            self.sizes = [self.sizes[i] for i in self.avail_idxs]
+        self.full_sizes = self.sizes
+        self.is_test = prefix == hparams.get('test_set_name', 'test')
+        if self.is_test and hparams.get('test_ids'):
+            self.avail_idxs = list(hparams['test_ids'])
+        self.sizes = [self.full_sizes[i] for i in self.avail_idxs]
+        self.prompt_pool = range(len(self.full_sizes)) if self.is_test else self.avail_idxs
 
     def _get_item(self, index):
         if hasattr(self, 'avail_idxs') and self.avail_idxs is not None:
